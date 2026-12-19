@@ -1,5 +1,5 @@
-﻿/* Shared decorative header: a slice of the game's Forest stage where five Borbs play tag through the trunk and rock
-   gaps. Everything loads from header-art/ next to this script; nothing leaves the page's own site. Decorative only
+/* Shared decorative header: a slice of the game's Forest stage where the Borbs, dressed in shop cosmetics and leaving
+   their trails, play tag through the trunk and rock gaps and snap up crumbs on the way. Everything loads from header-art/ next to this script; nothing leaves the page's own site. Decorative only
    (aria-hidden), paused while the tab is hidden, and a still scene with prefers-reduced-motion. */
 (() => {
   const base = new URL('header-art/', document.currentScript.src);
@@ -13,7 +13,17 @@
   if (!ctx) return;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-  const SKINS = ['default', 'pigeon', 'wizard', 'pompom', 'cyber']; // Kula stays a secret
+  // Drawn by tools/ArtGen/gen-header-borbs.mjs. Chilly and Gingerbread join after Dec 25 (the Christmas surprise).
+  const SKINS = ['default', 'pigeon', 'wizard', 'pompom', 'cyber', 'kula', 'shadow', 'snow'];
+  const TRAILS = {
+    default: 'trail_star', pigeon: 'trail_sprinkle', wizard: 'aura_star', pompom: 'trail_heart',
+    cyber: 'trail_pixel', kula: 'trail_paw', shadow: 'trail_shadow_wisp', snow: 'trail_snowflake',
+  };
+  const ART = 352 / 256;       // Borb sprites carry a margin for capes and wings: draw them this much bigger
+  const TRAIL_EVERY = 0.16;    // seconds between trail puffs
+  const TRAIL_LIFE = 0.9;      // seconds a puff lasts
+  const CRUMB_EVERY = 2.2;     // seconds between crumbs drifting in
+  const CRUMB_REACH = 26;      // px: how close a Borb has to pass to snap one up
   const OVERLAP = 48;          // the page's content panel covers the band's bottom this far
   const GROUND = 24;           // visible grass and dirt above that
   const SIGN_CLEARANCE = 112;  // the title sign sits above this line; Borbs fly below it
@@ -28,12 +38,15 @@
 
   const images = {};
   const names = SKINS.flatMap(s => ['idle', 'flap', 'fall'].map(p => `borb_${s}_${p}`))
-    .concat(['trunk_top', 'rock_bottom', 'sky', 'far', 'mid', 'ground', 'star']);
+    .concat([...new Set(Object.values(TRAILS))])
+    .concat(['trunk_top', 'rock_bottom', 'sky', 'far', 'mid', 'ground', 'star', 'crumb']);
 
   let width = 0, height = 0, time = 0, last = 0, frame = 0;
   let it = 0, target = -1, pause = TAG_PAUSE, burst = null;
   // taggedAt: when each Borb was last caught (or started as "it"); the chase goes to whoever has waited longest.
-  const birds = SKINS.map((skin, i) => ({ skin, x: 0, home: 0, y: 0, vy: 0, i, taggedAt: -i, left: false }));
+  const birds = SKINS.map((skin, i) => ({ skin, x: 0, home: 0, y: 0, vy: 0, i, taggedAt: -i, left: false, puff: i * 0.03 }));
+  // Trail puffs and crumbs live in world x (they scroll with the forest); pops are the "+1" a snapped crumb leaves.
+  let puffs = [], crumbs = [], pops = [], crumbTimer = 0.4, crumbSeed = 1;
   let taggedBy = -1; // the Borb that just tagged "it": no tag-backs
 
   // Layout for the current size: the pairs of obstacles (spacing, column width, gap), the flight band and Borb size.
@@ -47,7 +60,7 @@
       spacing: phone ? Math.max(170, width / 2.1) : Math.min(300, Math.max(220, width / 5)),
       column: phone ? 40 : 52,
       gap: play * (phone ? 0.5 : 0.42),
-      size: phone ? 36 : 44,
+      size: phone ? 34 : 44,
       scroll: (phone ? 24 : 36) * time,
     };
   }
@@ -76,7 +89,7 @@
     const ratio = Math.min(devicePixelRatio || 1, 2);
     canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const spread = Math.min(width * 0.7, 520), left = (width - spread) / 2;
+    const spread = Math.min(width * 0.86, 780), left = (width - spread) / 2;
     birds.forEach((b, i) => { b.home = left + spread * (i / (SKINS.length - 1)); if (!b.x) b.x = b.home; });
     draw();
   }
@@ -129,10 +142,30 @@
     }
     strip('ground', height, height - L.groundY, L.scroll);
 
+    // Trails behind everyone, then crumbs, then the flock.
+    puffs.forEach(p => {
+      const k = p.age / TRAIL_LIFE;
+      ctx.globalAlpha = 0.85 * (1 - k);
+      const s = L.size * 0.34 * (1 - 0.5 * k);
+      sprite(p.name, p.x - L.scroll, p.y, s, s);
+    });
+    ctx.globalAlpha = 1;
+    crumbs.forEach(c => {
+      const s = L.size * 0.8;
+      sprite('crumb', c.x - L.scroll, c.y + Math.sin(time * 3 + c.x) * 3, s, s);
+    });
     birds.forEach(b => {
       const pose = reduced.matches ? 'idle' : b.vy < -25 ? 'flap' : b.vy > 25 ? 'fall' : 'idle';
-      sprite(`borb_${b.skin}_${pose}`, b.x, b.y, L.size, L.size, b.left);
+      sprite(`borb_${b.skin}_${pose}`, b.x, b.y, L.size * ART, L.size * ART, b.left);
     });
+    pops.forEach(p => {
+      ctx.globalAlpha = Math.max(0, 1 - p.age / 0.8);
+      ctx.fillStyle = '#FFC93C'; ctx.strokeStyle = '#3B2A1A'; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+      ctx.font = '700 15px Fredoka, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const y = p.y - 14 - p.age * 26;
+      ctx.strokeText('+1', p.x, y); ctx.fillText('+1', p.x, y);
+    });
+    ctx.globalAlpha = 1;
 
     // The "IT!" bubble over whoever is it.
     const chaser = birds[it];
@@ -193,6 +226,34 @@
       birds[it].taggedAt = time;
     }
     if (burst && (burst.age += dt) > 1) burst = null;
+
+    // Trails: a puff of each Borb's own trail sprite every so often, left at its tail.
+    birds.forEach(b => {
+      if ((b.puff -= dt) > 0) return;
+      b.puff = TRAIL_EVERY;
+      const tail = (b.left ? 1 : -1) * L.size * 0.45;
+      puffs.push({ name: TRAILS[b.skin], x: b.x + tail + L.scroll, y: b.y + (Math.random() - 0.5) * 8, age: 0 });
+    });
+    puffs.forEach(p => { p.age += dt; });
+    puffs = puffs.filter(p => p.age < TRAIL_LIFE);
+
+    // Crumbs drift in from the right near the flight lane; a Borb passing close snaps one up.
+    if (dt && (crumbTimer -= dt) <= 0) {
+      crumbTimer = CRUMB_EVERY * (0.6 + Math.random() * 0.8);
+      const r = Math.sin(++crumbSeed * 78.233) * 43758.5453;
+      const wx = L.scroll + width + 30;
+      crumbs.push({ x: wx, y: laneY(wx, L) + (r - Math.floor(r) - 0.5) * L.gap * 0.3 });
+    }
+    crumbs = crumbs.filter(c => {
+      const sx = c.x - L.scroll;
+      if (sx < -40) return false;
+      const eater = birds.find(b => Math.hypot(b.x - sx, b.y - c.y) < CRUMB_REACH);
+      if (!eater) return true;
+      pops.push({ x: sx, y: c.y, age: 0 });
+      return false;
+    });
+    pops.forEach(p => { p.age += dt; });
+    pops = pops.filter(p => p.age < 0.8);
   }
 
   function tick(stamp) {
